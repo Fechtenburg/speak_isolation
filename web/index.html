@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speak Isolation</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --bg:#14171a; --panel:#1d2226; --line:#39424a; --text:#edf1f3; --dim:#9daab3; --voice:#ffb454; --music:#4d6675; --bad:#ff8f80; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system, "Helvetica Neue", sans-serif; }
+  main { max-width:920px; margin:0 auto; padding:48px 24px; }
+  h1 { font-size:28px; font-weight:650; letter-spacing:-.02em; margin:0 0 4px; }
+  p { margin:0; } .dim { color:var(--dim); }
+  [hidden] { display:none !important; }
+  .drops { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin:32px 0 24px; }
+  @media (max-width:640px) { .drops { grid-template-columns:1fr; } }
+  .drop { display:block; padding:32px 20px; min-height:150px; border:1.5px dashed var(--line); border-radius:10px; background:var(--panel); cursor:pointer; overflow-wrap:anywhere; }
+  .drop:hover, .drop.over { border-color:var(--voice); } .drop.full { border-style:solid; }
+  .drop:focus-within, button:focus-visible, canvas:focus-visible { outline:2px solid var(--voice); outline-offset:3px; }
+  .drop b { display:block; font-size:18px; } .drop input { position:absolute; opacity:0; width:1px; height:1px; }
+  button { font:inherit; font-weight:600; border:0; border-radius:8px; padding:11px 22px; background:var(--voice); color:#201503; cursor:pointer; }
+  button:disabled { opacity:.4; cursor:default; } button.quiet { background:none; color:var(--text); border:1px solid var(--line); }
+  progress { width:100%; height:8px; accent-color:var(--voice); margin:32px 0 10px; }
+  .error { color:var(--bad); margin-top:20px; }
+  canvas { display:block; width:100%; height:180px; margin:28px 0 8px; background:var(--panel); border-radius:10px; cursor:pointer; }
+  .row { display:flex; align-items:center; gap:14px; flex-wrap:wrap; } .push { margin-left:auto; }
+  .time { font-variant-numeric:tabular-nums; }
+  .slider { margin:36px 0; } .slider label { font-weight:600; font-size:18px; }
+  input[type=range] { width:100%; height:32px; margin:8px 0 0; accent-color:var(--voice); }
+  .marks { display:grid; grid-template-columns:1fr 1fr 1fr; font-size:14px; }
+  .marks button { background:none; color:var(--dim); padding:4px 0; font-weight:500; text-align:left; }
+  .marks button:nth-child(2) { text-align:center; } .marks button:nth-child(3) { text-align:right; }
+  .marks button[aria-pressed=true] { color:var(--voice); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Speak Isolation</h1>
+  <p class="dim" id="lead">Add the recording and the same music on its own. Files stay on this computer.</p>
+
+  <section id="pick">
+    <div class="drops">
+      <label class="drop" id="drop-mix"><input type="file" id="mix" accept="audio/*,video/*,.mkv"><b>Mix</b><span class="dim">Speech with music on top. Sound or video.</span></label>
+      <label class="drop" id="drop-reference"><input type="file" id="reference" accept="audio/*,video/*,.mkv"><b>Reference</b><span class="dim">Only the music. Must be the same recording.</span></label>
+    </div>
+    <button id="go" disabled>Isolate speech</button>
+  </section>
+
+  <section id="busy" hidden>
+    <progress id="bar" max="1" value="0" aria-labelledby="step"></progress>
+    <p id="step" aria-live="polite"></p>
+  </section>
+
+  <section id="listen" hidden>
+    <canvas id="wave" tabindex="0" role="slider" aria-label="Position"></canvas>
+    <div class="row"><button id="play">Play</button><span class="time" id="time"></span><span class="dim push" id="facts"></span></div>
+    <div class="slider">
+      <div class="row"><label for="isolation">Isolation</label><span class="push time" id="value"></span></div>
+      <input type="range" id="isolation" min="0" max="100" value="50">
+      <div class="marks"><button data-to="0">Original Mix</button><button data-to="50">Music removed</button><button data-to="100">Plus AI cleanup</button></div>
+    </div>
+    <div class="row"><button id="export">Export</button><button class="quiet" id="again">New recording</button><span class="dim" id="saved" aria-live="polite"></span></div>
+  </section>
+
+  <p class="error" id="error" role="alert" hidden></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const files = {};
+let job, info, ctx, gainNodes = [];
+
+function show(name) { for (const s of ["pick", "busy", "listen"]) $(s).hidden = s !== name; }
+function fail(message) { $("error").textContent = message; $("error").hidden = !message; }
+async function api(path, options) {
+  const r = await fetch("/api/jobs" + path, options);
+  if (!r.ok) throw new Error((await r.json()).error);
+  return r;
+}
+
+// ---------- choosing files
+function choose(role, file) {
+  if (!file) return;
+  files[role] = file;
+  $("drop-" + role).classList.add("full");
+  $("drop-" + role).querySelector("span").textContent = file.name;
+  $("go").disabled = !(files.mix && files.reference);
+  fail("");
+}
+for (const role of ["mix", "reference"]) {
+  const zone = $("drop-" + role);
+  $(role).onchange = e => choose(role, e.target.files[0]);
+  zone.ondragover = e => { e.preventDefault(); zone.classList.add("over"); };
+  zone.ondragleave = () => zone.classList.remove("over");
+  zone.ondrop = e => { e.preventDefault(); zone.classList.remove("over"); choose(role, e.dataTransfer.files[0]); };
+}
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", e => e.preventDefault());
+
+$("go").onclick = async () => {
+  fail(""); show("busy");
+  $("bar").value = 0; $("step").textContent = "Loading files";
+  try {
+    job = "/" + (await (await api("", { method: "POST" })).json()).id;
+    for (const role of ["mix", "reference"])
+      await api(`${job}/${role}?name=${encodeURIComponent(files[role].name)}`, { method: "PUT", body: files[role] });
+    await api(job + "/start", { method: "POST" });
+    for (;;) {
+      const s = await (await api(job)).json();
+      if (s.state === "failed") throw new Error(s.error);
+      if (s.state === "ready") { info = s.info; break; }
+      $("bar").value = s.progress; $("step").textContent = s.step;
+      await new Promise(r => setTimeout(r, 500));
+    }
+    open();
+  } catch (e) { fail(e.message); show("pick"); }
+};
+
+// ---------- isolation: the only place that turns the slider into a blend
+function gains() {
+  const v = $("isolation").value / 50;
+  return v <= 1 ? [1 - v, v, 0] : [0, 2 - v, v - 1];
+}
+function setIsolation(v) { $("isolation").value = v; moved(); }
+function moved() {
+  const v = +$("isolation").value;
+  $("value").textContent = v;
+  for (const b of document.querySelectorAll("[data-to]")) b.setAttribute("aria-pressed", +b.dataset.to === v);
+  gains().forEach((g, i) => gainNodes[i]?.gain.setTargetAtTime(g, ctx.currentTime, 0.015));
+  $("saved").textContent = "";
+  draw();
+}
+$("isolation").oninput = () => {
+  const v = +$("isolation").value;
+  setIsolation(Math.abs(v - 50) <= 1 ? 50 : v);
+};
+// arrow keys must be able to leave the snap point
+$("isolation").onkeydown = e => {
+  const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+  if (d) { e.preventDefault(); setIsolation(+$("isolation").value + d); }
+};
+for (const b of document.querySelectorAll("[data-to]")) b.onclick = () => setIsolation(b.dataset.to);
+
+// ---------- playback: three tracks fetched in pieces and scheduled sample-exact
+const PIECE = 3 * 48000;
+let run = 0, playing = false, position = 0, startedAt = 0, live = [];
+const now = () => playing ? Math.min(info.samples, Math.max(position, position + (ctx.currentTime - startedAt) * info.rate)) : position;
+
+function open() {
+  show("listen");
+  $("lead").textContent = info.name;
+  $("facts").textContent = `${info.kind}, music offset ${info.offset.toFixed(2)} s, clock drift ${info.drift_ppm.toFixed(1)} ppm`;
+  ctx ??= new AudioContext({ sampleRate: info.rate });
+  gainNodes.forEach(g => g.disconnect());
+  gainNodes = gains().map(g => { const n = ctx.createGain(); n.gain.value = g; n.connect(ctx.destination); return n; });
+  position = 0;
+  setIsolation(50);
+}
+function stop() {
+  position = now(); playing = false; run++;
+  live.forEach(s => s.stop()); live = [];
+  $("play").textContent = "Play"; draw();
+}
+async function play() {
+  if (position >= info.samples) position = 0;
+  const mine = ++run, from = Math.floor(position);
+  await ctx.resume();
+  let at = 0;
+  $("play").textContent = "Pause";
+  try {
+    for (let start = from; start < info.samples; start += PIECE) {
+      const data = new Float32Array(await (await api(`${job}/sound?start=${start}&count=${PIECE}`)).arrayBuffer());
+      if (mine !== run) return;
+      const count = data.length / (3 * info.channels);
+      if (start === from) { at = ctx.currentTime + 0.05; startedAt = at; position = from; playing = true; tick(); }
+      for (let t = 0; t < 3; t++) {
+        const buffer = ctx.createBuffer(info.channels, count, info.rate);
+        for (let c = 0; c < info.channels; c++) {
+          const i = (t * info.channels + c) * count;
+          buffer.copyToChannel(data.subarray(i, i + count), c);
+        }
+        const source = ctx.createBufferSource();
+        source.buffer = buffer; source.connect(gainNodes[t]);
+        source.start(at + (start - from) / info.rate);
+        source.onended = () => { live = live.filter(s => s !== source); };
+        live.push(source);
+      }
+      while (mine === run && at + (start - from) / info.rate - ctx.currentTime > 3) await new Promise(r => setTimeout(r, 200));
+      if (mine !== run) return;
+    }
+  } catch (e) { if (mine === run) { stop(); fail(e.message); } }
+}
+$("play").onclick = () => $("play").textContent === "Pause" ? stop() : play();
+function seek(to) {
+  const was = $("play").textContent === "Pause";
+  stop(); position = Math.max(0, Math.min(info.samples, to)); draw();
+  if (was) play();
+}
+$("wave").onclick = e => seek(e.offsetX / $("wave").clientWidth * info.samples);
+$("wave").onkeydown = e => {
+  const d = { ArrowRight: 5, ArrowLeft: -5 }[e.key];
+  if (d) { e.preventDefault(); seek(now() + d * info.rate); }
+};
+addEventListener("keydown", e => {
+  if (e.code === "Space" && !$("listen").hidden && e.target.tagName !== "BUTTON") { e.preventDefault(); $("play").click(); }
+});
+function tick() {
+  if (!playing) return;
+  if (now() >= info.samples) { stop(); return; }
+  draw(); requestAnimationFrame(tick);
+}
+
+// ---------- waveform: Mix behind, what you hear in front
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+function draw() {
+  if (!info || $("listen").hidden) return;
+  const c = $("wave"), w = c.clientWidth, h = c.clientHeight, d = devicePixelRatio;
+  if (c.width !== w * d) { c.width = w * d; c.height = h * d; }
+  const g = c.getContext("2d"), css = getComputedStyle(document.documentElement);
+  g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h);
+  const [mix, res, clean] = info.peaks, k = gains(), top = Math.max(...mix, 0.01);
+  const bars = (color, height) => {
+    g.fillStyle = css.getPropertyValue(color);
+    for (let i = 0; i < mix.length; i++) { const y = Math.min(1, height(i) / top) * h * 0.46; g.fillRect(i / mix.length * w, h / 2 - y, w / mix.length, 2 * y || 1); }
+  };
+  bars("--music", i => mix[i]);
+  bars("--voice", i => k[0] * mix[i] + k[1] * res[i] + k[2] * clean[i]);
+  g.fillStyle = css.getPropertyValue("--text"); g.fillRect(now() / info.samples * w - 1, 0, 2, h);
+  $("time").textContent = `${clock(now() / info.rate)} / ${clock(info.samples / info.rate)}`;
+  c.setAttribute("aria-valuemax", Math.round(info.samples / info.rate));
+  c.setAttribute("aria-valuenow", Math.round(now() / info.rate));
+  c.setAttribute("aria-valuetext", $("time").textContent);
+}
+addEventListener("resize", draw);
+
+// ---------- export
+$("export").onclick = async () => {
+  $("export").disabled = true; $("saved").textContent = "Saving"; fail("");
+  try {
+    const { name } = await (await api(job + "/export", { method: "POST", body: JSON.stringify({ gains: gains() }) })).json();
+    const a = document.createElement("a");
+    a.href = `/api/jobs${job}/file`; a.download = name; a.click();
+    $("saved").textContent = `Saved ${name} to your downloads`;
+  } catch (e) { $("saved").textContent = ""; fail(e.message); }
+  $("export").disabled = false;
+};
+$("again").onclick = () => location.reload();
+</script>
+</body>
+</html>
