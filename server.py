@@ -16,6 +16,7 @@ import numpy as np
 
 from engine import IsolationError
 from job import Job
+from transcript import to_srt, to_txt
 
 ROOT = Path(__file__).parent
 WORK = ROOT / "work"
@@ -41,9 +42,12 @@ def new_job():
     return key
 
 
-def run(job):
-    with one_at_a_time:
-        job.run()
+def in_turn(work):
+    """Run heavy work in the background, one piece at a time to fit in memory."""
+    def wait_and_work():
+        with one_at_a_time:
+            work()
+    threading.Thread(target=wait_and_work, daemon=True).start()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -85,12 +89,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if action == ("GET", None):
                 return self.reply({"state": job.state, "step": job.step, "progress": job.progress,
-                                   "error": job.error, "info": job.info})
+                                   "error": job.error, "info": job.info, "transcript": job.transcript})
             if self.command == "PUT" and match[2] in ("mix", "reference") and job.state == "waiting":
                 return self.upload(job, match[2], query.get("name", "file"))
             if action == ("POST", "start") and job.state == "waiting" and len(job.files) == 2:
                 job.state = "working"
-                threading.Thread(target=run, args=(job,), daemon=True).start()
+                in_turn(job.run)
                 return self.reply({})
             if job.state == "ready":
                 if action == ("GET", "sound"):
@@ -105,6 +109,16 @@ class Handler(BaseHTTPRequestHandler):
                         return self.fail("Bad gains")
                     job.exported = job.export(gains)
                     return self.reply({"name": job.exported[1]})
+                if action == ("POST", "transcript") and job.transcript["state"] in ("none", "failed"):
+                    job.transcript = {"state": "working"}
+                    in_turn(job.transcribe)
+                    return self.reply({})
+                if action == ("GET", "transcript") and job.transcript["state"] == "ready":
+                    kind = query["format"]
+                    text = {"srt": to_srt, "txt": to_txt}[kind](job.transcript["cues"])
+                    path = job.folder / f"transcript.{kind}"
+                    path.write_text(text, encoding="utf-8")
+                    return self.download(path, f"{Path(job.names['mix']).stem}.{kind}")
                 if action == ("GET", "file") and hasattr(job, "exported"):
                     return self.download(*job.exported)
         except (KeyError, ValueError) as error:

@@ -1,7 +1,9 @@
 """One Mix + Reference pair, from files to Export."""
 
+import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +30,7 @@ class Job:
         self.state, self.step, self.progress = "waiting", "", 0.0
         self.error = None
         self.info = {}
+        self.transcript = {"state": "none"}
 
     def add(self, role, name):
         path = self.folder / (role + Path(name).suffix.lower())
@@ -111,3 +114,20 @@ class Job:
         if run.returncode:
             raise IsolationError(f"Could not write the video: {run.stderr.strip()[-300:]}")
         return target, stem + suffix
+
+    def transcribe(self):
+        """Write the speech down. Uses the Clean Residual: quiet pauses give Whisper nothing to invent from."""
+        sound, cues = self.folder / "speech.wav", self.folder / "cues.json"
+        script = Path(__file__).parent / "transcript.py"
+        try:
+            for command in (
+                ["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", str(self.mix.shape[1]),
+                 "-i", self.folder / "clean.f32", "-ac", "1", "-ar", "16000", sound],
+                [sys.executable, script, sound, cues],
+            ):
+                run = subprocess.run(command, capture_output=True, text=True)
+                if run.returncode:
+                    raise IsolationError(run.stderr.strip()[-300:])
+            self.transcript = {"state": "ready", **json.loads(cues.read_text(encoding="utf-8"))}
+        except Exception as error:
+            self.transcript = {"state": "failed", "error": f"Could not write the transcript: {error}"}

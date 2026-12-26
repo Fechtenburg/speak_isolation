@@ -28,6 +28,13 @@
   .time { font-variant-numeric:tabular-nums; }
   .slider { margin:36px 0; } .slider label { font-weight:600; font-size:18px; }
   input[type=range] { width:100%; height:32px; margin:8px 0 0; accent-color:var(--voice); }
+  .words { margin-top:48px; padding-top:28px; border-top:1px solid var(--line); }
+  .words h2 { font-size:18px; font-weight:600; margin:0; } .words progress { margin:20px 0 0; }
+  .words a { color:var(--voice); }
+  #cues { list-style:none; margin:16px 0 0; padding:0; max-height:420px; overflow-y:auto; }
+  #cues button { display:grid; grid-template-columns:56px 1fr; width:100%; padding:7px 10px; background:none; color:var(--text); font-weight:400; text-align:left; }
+  #cues button:hover, #cues button[aria-current=true] { background:var(--panel); } #cues button[aria-current=true] { color:var(--voice); }
+  #cues button:focus-visible { outline-offset:-2px; }
   .marks { display:grid; grid-template-columns:1fr 1fr 1fr; font-size:14px; }
   .marks button { background:none; color:var(--dim); padding:4px 0; font-weight:500; text-align:left; }
   .marks button:nth-child(2) { text-align:center; } .marks button:nth-child(3) { text-align:right; }
@@ -61,6 +68,13 @@
       <div class="marks"><button data-to="0">Original Mix</button><button data-to="50">Music removed</button><button data-to="100">Plus AI cleanup</button></div>
     </div>
     <div class="row"><button id="export">Export</button><button class="quiet" id="again">New recording</button><span class="dim" id="saved" aria-live="polite"></span></div>
+    <div class="words">
+      <div class="row"><h2>Transcript</h2><span class="dim" id="words-note" aria-live="polite"></span>
+        <span class="push" id="words-files" hidden><a id="srt">Subtitles (SRT)</a> &nbsp; <a id="txt">Text (TXT)</a></span>
+        <button class="quiet push" id="write">Write transcript</button></div>
+      <progress id="words-bar" aria-label="Writing transcript" hidden></progress>
+      <ol id="cues"></ol>
+    </div>
   </section>
 
   <p class="error" id="error" role="alert" hidden></p>
@@ -227,11 +241,46 @@ function draw() {
   bars("--voice", i => k[0] * mix[i] + k[1] * res[i] + k[2] * clean[i]);
   g.fillStyle = css.getPropertyValue("--text"); g.fillRect(now() / info.samples * w - 1, 0, 2, h);
   $("time").textContent = `${clock(now() / info.rate)} / ${clock(info.samples / info.rate)}`;
+  markCue();
   c.setAttribute("aria-valuemax", Math.round(info.samples / info.rate));
   c.setAttribute("aria-valuenow", Math.round(now() / info.rate));
   c.setAttribute("aria-valuetext", $("time").textContent);
 }
 addEventListener("resize", draw);
+
+// ---------- transcript
+let cues = [];
+$("write").onclick = async () => {
+  fail(""); $("write").hidden = true; $("words-bar").hidden = false;
+  $("words-note").textContent = "Listening. The first time also downloads the speech model (1.6 GB).";
+  try {
+    await api(job + "/transcript", { method: "POST" });
+    let t;
+    do {
+      await new Promise(r => setTimeout(r, 1000));
+      t = (await (await api(job)).json()).transcript;
+    } while (t.state === "working");
+    if (t.state === "failed") throw new Error(t.error);
+    cues = t.cues;
+    const language = new Intl.DisplayNames(["en"], { type: "language" }).of(t.language);
+    $("words-note").textContent = cues.length ? language : "No speech found";
+    $("words-files").hidden = !cues.length;
+    for (const kind of ["srt", "txt"]) { $(kind).href = `/api/jobs${job}/transcript?format=${kind}`; $(kind).download = ""; }
+    $("cues").replaceChildren(...cues.map(cue => {
+      const row = document.createElement("li"), b = document.createElement("button");
+      const at = document.createElement("span"), text = document.createElement("span");
+      at.className = "dim time"; at.textContent = clock(cue.start); text.textContent = cue.text;
+      b.append(at, text); b.onclick = () => seek(Math.round(cue.start * info.rate));
+      row.append(b); return row;
+    }));
+    draw();
+  } catch (e) { fail(e.message); $("words-note").textContent = ""; $("write").hidden = false; }
+  $("words-bar").hidden = true;
+};
+function markCue() {
+  const t = now() / info.rate + 0.01, current = cues.findLastIndex(c => c.start <= t);
+  [...$("cues").children].forEach((row, i) => row.firstChild.setAttribute("aria-current", i === current));
+}
 
 // ---------- export
 $("export").onclick = async () => {

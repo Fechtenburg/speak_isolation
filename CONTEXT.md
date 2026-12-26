@@ -28,6 +28,14 @@ _Avoid_: Strength, amount, gain
 The single audio result saved at the chosen Isolation.
 _Avoid_: Output, render
 
+**Transcript**:
+The words spoken in the Clean Residual, as a series of Cues.
+_Avoid_: Text, captions, transcription
+
+**Cue**:
+A short piece of a Transcript with a start and end time, sized to fit as one subtitle.
+_Avoid_: Segment, line, caption
+
 **Digital Mix**:
 A Mix where the music was added electronically and never passed through air.
 _Avoid_: Line mix, clean mix
@@ -42,3 +50,4 @@ _Avoid_: Live mix, room recording
 - Removing the **Reference** from a **Mix** yields one **Residual**
 - Each **Residual** has one **Clean Residual**
 - An **Export** is made from one **Mix** at one **Isolation**
+- A **Transcript** is made from one **Clean Residual** and consists of many **Cues**
