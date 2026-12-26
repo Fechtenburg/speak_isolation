@@ -20,6 +20,7 @@ OVERLAP = 4 * SR
 FADE = SR
 # More attenuation makes pauses quieter but starts to eat the voice (measured in tests)
 ATTENUATION_DB = 13
+PASSES_ALONE = 6  # Demucs runs averaged when no Reference helped; sounds better, takes about 4 times as long
 LEAK_PERCENTILE = 3  # the quietest moments hold no voice; higher eats the voice when pauses are few
 LEAK_MARGIN = 8  # leftovers vary around the learned level; more margin costs voice
 MUSIC_FLOOR = 10 ** (-25 / 20)  # never mute fully, that sounds like warbling
@@ -28,11 +29,12 @@ DEEP_FILTER = Path(__file__).parent / "bin" / "deep-filter"
 _separator = None
 
 
-def _demucs(x):
+def _demucs(x, passes=1):
     global _separator
     if _separator is None:
         device = "mps" if torch.backends.mps.is_available() else "cpu"
-        _separator = Separator("htdemucs", device=device, shifts=1)
+        _separator = Separator("htdemucs", device=device)
+    _separator.update_parameter(shifts=passes)
     stereo = np.repeat(x, 2 // x.shape[1], axis=1)
     low = resample_poly(stereo, 147, 160).astype(np.float32)
     _, stems = _separator.separate_tensor(torch.from_numpy(low.T.copy()), 44_100)
@@ -79,14 +81,14 @@ def _deep_filter(x, folder):
     return y * (peak / 0.9)
 
 
-def clean(mix, music, out, folder, progress=lambda f: None):
+def clean(mix, music, out, folder, progress=lambda f: None, passes=1):
     """Write the Clean Residual into `out`; `music` is the estimated music inside `mix`."""
     total = len(mix)
     starts = list(range(0, max(1, total - OVERLAP), CHUNK - OVERLAP))
     for i, start in enumerate(starts):
         stop = min(total, start + CHUNK)
         known = np.asarray(music[start:stop])
-        voice = _demucs(mix[start:stop] - known)
+        voice = _demucs(mix[start:stop] - known, passes)
         y = _deep_filter(_suppress_leftovers(voice, known), Path(folder))
         if i == 0:
             out[start:stop] = y

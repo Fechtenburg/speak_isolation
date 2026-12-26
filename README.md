@@ -15,7 +15,7 @@ Needs an Apple Silicon Mac, `uv` and `ffmpeg`. The first start downloads the AI 
 ## Limits
 
 - The Reference must be the same recording as in the Mix, playing once without cuts.
-- Without a Reference only the AI separates voice from noise. Steady noise works best. A room tone sample was tested and did not help, see `HANDOFF.md`.
+- Without a Reference only the AI separates voice from noise. Steady noise works best. It is never as clean as with a Reference, and the cleanup takes about 4 times as long. A room tone sample was tested and did not help, see `HANDOFF.md`.
 - Slow and quick volume changes are followed. Loops, cuts and other versions of the song are not.
 - Only the latest recording is kept, in `work/`, and it is deleted when the program starts or stops.
 

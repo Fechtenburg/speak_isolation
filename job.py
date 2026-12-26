@@ -69,7 +69,8 @@ class Job:
                          "kind": "Digital Mix" if taps == engine.SHORT_TAPS else "Acoustic Mix"}
             self.clean = self._array("clean.f32")
             cleanup.clean(self.mix, self.music, self.clean, self.folder,
-                          self._stage("Cleaning the voice", 0.7 if found else 0.05, 0.98))
+                          self._stage("Cleaning the voice", 0.7 if found else 0.05, 0.98),
+                          passes=1 if found else cleanup.PASSES_ALONE)
             self._stage("Drawing the waveform", 0.98, 1)
             self.info = {
                 "name": self.names["mix"], "channels": self.mix.shape[1], "samples": len(self.mix),
