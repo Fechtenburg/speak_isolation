@@ -9,8 +9,12 @@ A recording containing speech together with music, noise or both.
 _Avoid_: Mixed file, master, source
 
 **Reference**:
-A music-only copy of the music heard in the Mix. Optional: without music there is none.
+A copy of only the music or room tone heard in the Mix. Optional: without music there is none.
 _Avoid_: Music file, backing track, instrumental
+
+**Place**:
+A stretch of the Mix where the Reference plays without a cut. Several Places mean it repeats.
+_Avoid_: Section, loop, segment
 
 **Residual**:
 What remains of the Mix after the Reference is removed; ideally only speech. Without a Reference it equals the Mix.
@@ -47,7 +51,7 @@ _Avoid_: Live mix, room recording
 ## Relationships
 
 - A **Mix** with a **Reference** is either a **Digital Mix** or an **Acoustic Mix**
-- A **Mix** has at most one **Reference**
+- A **Mix** has at most one **Reference**, which plays in one or more **Places**
 - Removing the **Reference** from a **Mix** yields one **Residual**
 - Each **Residual** has one **Clean Residual**
 - An **Export** is made from one **Mix** at one **Isolation**

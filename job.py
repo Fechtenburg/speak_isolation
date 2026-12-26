@@ -62,10 +62,11 @@ class Job:
             found = None
             if ref is not None:
                 self._stage("Finding the music in the Mix", 0.05, 0.15)
-                lag, drift, taps = engine.locate(self.mix, ref)
+                places, taps = engine.locate(self.mix, ref)
                 engine.estimate_music(
-                    self.mix, ref, lag, drift, taps, self.music, self._stage("Removing the music", 0.15, 0.7))
-                found = {"offset": lag / SR, "drift_ppm": drift * 1e6,
+                    self.mix, ref, places, taps, self.music, self._stage("Removing the music", 0.15, 0.7))
+                _, _, lag, drift = places[0]
+                found = {"plays": len(places), "offset": lag / SR, "drift_ppm": drift * 1e6,
                          "kind": "Digital Mix" if taps == engine.SHORT_TAPS else "Acoustic Mix"}
             self.clean = self._array("clean.f32")
             cleanup.clean(self.mix, self.music, self.clean, self.folder,

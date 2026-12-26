@@ -16,10 +16,10 @@ SECONDS = 30
 
 
 def removed_db(pair):
-    lag, drift, taps = engine.locate(pair["mix"], pair["ref"])
+    places, taps = engine.locate(pair["mix"], pair["ref"])
     music = np.zeros_like(pair["mix"])
-    engine.estimate_music(pair["mix"], pair["ref"], lag, drift, taps, music)
-    return 20 * np.log10(pairs.rms(pair["music"]) / pairs.rms(pair["music"] - music)), drift
+    engine.estimate_music(pair["mix"], pair["ref"], places, taps, music)
+    return 20 * np.log10(pairs.rms(pair["music"]) / pairs.rms(pair["music"] - music)), places
 
 
 @pytest.mark.parametrize("song", ["MUSIC", "OTHER"])  # full-range song, bass-heavy song
@@ -28,14 +28,31 @@ def test_removes_music(monkeypatch, kind, minimum, drift, song):
     monkeypatch.setattr(pairs, "MUSIC", getattr(pairs, song))
     removed, found = removed_db(pairs.make(kind, SECONDS))
     assert removed > minimum
-    assert abs(found - drift) < 0.5e-6
+    assert len(found) == 1
+    assert abs(found[0][3] - drift) < 0.5e-6
 
 
 def test_finds_quiet_music_when_a_repeated_bar_gets_more_votes(monkeypatch):
     monkeypatch.setattr(pairs, "MUSIC", pairs.OTHER)
     removed, found = removed_db(pairs.make("acoustic", SECONDS, 0))
     assert removed > 10
-    assert abs(found - 40e-6) < 0.5e-6
+    assert len(found) == 1
+    assert abs(found[0][3] - 40e-6) < 0.5e-6
+
+
+# sections of different length, some from the middle of the Reference, silence after the third
+REPEATS = [(0, 0), (6.31, 0), (12.5, 2.2), (21.127, 0), (28.5, 1.4)]
+
+
+@pytest.mark.parametrize("song", ["MUSIC", "OTHER"])
+@pytest.mark.parametrize("kind,minimum", [("digital", 30), ("acoustic", 15)])
+def test_follows_a_repeating_reference(monkeypatch, kind, minimum, song):
+    monkeypatch.setattr(pairs, "MUSIC", getattr(pairs, song))
+    removed, found = removed_db(pairs.make(kind, SECONDS, repeats=REPEATS))
+    assert np.allclose([p[0] / pairs.SR for p in found[:3]], [at for at, _ in REPEATS[:3]], atol=0.03)
+    lags = [p[2] / pairs.SR for p in found]
+    assert np.allclose(lags, [at - source for at, source in REPEATS], atol=0.02)
+    assert removed > minimum
 
 
 @pytest.mark.parametrize("kind", ["digital", "acoustic"])

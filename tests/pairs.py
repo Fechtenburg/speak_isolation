@@ -46,15 +46,30 @@ def aac(x, rate="128k"):
     return y[:len(x)]
 
 
-def make(kind, dur=60, music_over_speech_db=10):
-    """Return dict(mix, ref, speech, music) with mix = speech + music."""
+def make(kind, dur=60, music_over_speech_db=10, repeats=None):
+    """Return dict(mix, ref, speech, music) with mix = speech + music.
+
+    repeats: (second in the Mix, second in the 9 s Reference) where each section starts, ending the previous one.
+    """
     rng = np.random.default_rng(1)
     speech = load(SPEECH, 0, dur, 1)
     n = len(speech)
     ref = load(MUSIC, 20, dur + 20)
     lead = int(7.3 * SR)  # Reference starts 7.3 s before the Mix does
+    played = ref
+    if repeats:
+        ref, lead = ref[:9 * SR], 0
+        played = np.zeros((n + SR, 2))
+        ends = [at for at, _ in repeats[1:]] + [dur + 1]
+        for (a, source), b in zip(repeats, ends):
+            a, b, source = int(a * SR), int(b * SR), int(source * SR)
+            part = ref[source:source + b - a].copy()
+            fade = np.linspace(0, 1, SR // 500)[:, None]  # as editors do
+            part[:len(fade)] *= fade
+            part[-len(fade):] *= fade[::-1]
+            played[a:a + len(part)] = part
     if kind == "digital" or kind == "digital_aac":
-        music = ref[lead:lead + n].copy()
+        music = played[lead:lead + n].copy()
         t = np.arange(n) / SR
         duck = np.interp(t, [0, 9, 9.5, 20, 20.5, 40, 44], [1, 1, .4, .4, 1, 1, .6])
         music = fftconvolve(music, np.array([1, .25, -.1])[:, None], axes=0)[:n] * duck[:, None]
@@ -62,7 +77,7 @@ def make(kind, dur=60, music_over_speech_db=10):
     elif kind == "acoustic":
         drift = 40e-6
         pos = np.arange(n) * (1 + drift) + lead + 0.37
-        up = np.stack([_interp(ref[:, c], pos) for c in range(2)], 1)
+        up = np.stack([_interp(played[:, c], pos) for c in range(2)], 1)
         up = np.tanh(1.2 * up / np.abs(up).max()) / 1.2  # loudspeaker distortion
         music = sum(fftconvolve(up[:, c], room(rng, delay=.008 + .002 * c))[:n] for c in range(2))[:, None]
         speech = fftconvolve(speech[:, 0], room(rng, .3, 0))[:n, None]

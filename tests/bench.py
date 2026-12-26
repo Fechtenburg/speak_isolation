@@ -40,9 +40,9 @@ if __name__ == "__main__":
     pairs.MUSIC = getattr(pairs, args.song)
     for kind in args.kinds:
         p = pairs.make(kind, args.seconds)
-        lag, drift, taps = engine.locate(p["mix"], p["ref"])
+        places, taps = engine.locate(p["mix"], p["ref"])
         music, clean = np.zeros_like(p["mix"]), np.zeros_like(p["mix"])
-        engine.estimate_music(p["mix"], p["ref"], lag, drift, taps, music)
+        engine.estimate_music(p["mix"], p["ref"], places, taps, music)
         residual = p["mix"] - music
         with tempfile.TemporaryDirectory() as folder:
             cleanup.clean(p["mix"], music, clean, folder)

@@ -184,7 +184,7 @@ function open() {
   show("listen");
   $("lead").textContent = info.name;
   const m = info.music;
-  $("facts").textContent = m ? `${m.kind}, music offset ${m.offset.toFixed(2)} s, clock drift ${m.drift_ppm.toFixed(1)} ppm` : "No Reference, AI cleanup only";
+  $("facts").textContent = m ? `${m.kind}, ${m.plays > 1 ? `music plays ${m.plays} times, first ` : "music "}offset ${m.offset.toFixed(2)} s, clock drift ${m.drift_ppm.toFixed(1)} ppm` : "No Reference, AI cleanup only";
   document.querySelector('[data-to="50"]').hidden = !m;
   ctx ??= new AudioContext({ sampleRate: info.rate });
   gainNodes.forEach(g => g.disconnect());

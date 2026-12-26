@@ -6,7 +6,9 @@ All audio is 48 kHz float32, shaped (samples, channels).
 """
 
 import json
+import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -111,20 +113,27 @@ def _coarse_lags(mix, ref):
     return likely
 
 
-def _measure_lags(mix, ref, lag, drift, margin, windows):
-    """Remaining misalignment (samples) in windows along the Mix, after applying lag and drift."""
-    size = 4 * SR
+def _parallel(work, items):
+    """[work(item) for item in items] on all cores; numpy and scipy release the interpreter lock."""
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        return list(pool.map(work, items))
+
+
+def _measure_lags(mix, ref, lag, drift, margin, windows, span=None, size=4 * SR, spread=_parallel):
+    """Remaining misalignment (samples) in windows along the Mix, or a span of it, after applying lag and drift."""
+    span = span or (0, len(mix))
     taper = np.hanning(size).astype(np.float32)  # hard edges would give a false peak at zero
-    first = max(0, int(lag))
-    last = min(len(mix), int(len(ref) + lag)) - size
-    times, lags = [], []
-    if last <= first:
+    first = max(span[0], int(lag))
+    last = min(span[1], int(len(ref) + lag)) - size
+    if last < first:
         return np.zeros(0), np.zeros(0)
-    for begin in np.linspace(first, last, min(windows, max(3, (last - first) // SR))).astype(int):
+    begins = np.linspace(first, last, min(windows, max(3, (last - first) // SR))).astype(int)
+
+    def measure(begin):
         r = aligned_reference(ref, begin, begin + size, lag, drift).mean(1) * taper
         m = np.asarray(mix[begin:begin + size]).mean(1) * taper
         if min(np.abs(r).max(), np.abs(m).max()) < 1e-4:
-            continue
+            return None
         corr = _phat(m, sfft.rfft(r, 2 * size, workers=-1), 2 * size)
         noise = np.sqrt(np.mean(corr**2))
         corr = np.r_[corr[-margin:], corr[:margin]]
@@ -132,9 +141,13 @@ def _measure_lags(mix, ref, lag, drift, margin, windows):
         k = int(mag.argmax())
         if 8 <= k < len(mag) - 8 and mag[k] > 8 * noise:
             fine = resample_poly(corr[k - 8:k + 9], 64, 1)
-            times.append(begin + size / 2)
-            lags.append(k - 8 + np.abs(fine).argmax() / 64 - margin)
-    return np.array(times), np.array(lags)
+            return begin + size / 2, k - 8 + np.abs(fine).argmax() / 64 - margin
+        return None
+
+    # a span no longer than one window gives the same window several times
+    each = dict(zip(np.unique(begins), spread(measure, np.unique(begins))))
+    found = [each[b] for b in begins if each[b]]
+    return np.array([t for t, _ in found]), np.array([y for _, y in found])
 
 
 def _consensus_line(t, y, tolerance):
@@ -159,17 +172,23 @@ def _consensus_line(t, y, tolerance):
 
 
 def locate(mix, ref):
-    """Return (lag, drift, taps): music at Mix sample n is Reference sample n*(1+drift) - lag.
+    """Return (places, taps): where the Reference plays, and the filter length that removes it best.
 
+    A place is (start, stop, lag, drift): between Mix samples start and stop, the music at
+    sample n is Reference sample n*(1+drift) - lag. Several places mean the Reference repeats.
     Votes alone can prefer a repeated bar, so a place counts only if removing the music
-    there makes the Mix quieter. taps is the filter length that did so best.
+    there makes the Mix quieter.
     """
-    for coarse, score in _coarse_lags(mix, ref):
+    lags = _coarse_lags(mix, ref)
+    starts = None
+    for coarse, score in lags:
         refined = _refine_lag(mix, ref, coarse, score)
         if refined:
-            taps, removed = _pick_taps(mix, ref, *refined)
+            starts = starts or _likely_starts(mix, ref)
+            places = _find_repeats(mix, ref, *refined, starts)
+            taps, removed = _pick_taps(mix, ref, places)
             if removed >= MIN_REMOVED_DB:
-                return *refined, taps
+                return places, taps
     raise IsolationError(NOT_FOUND)
 
 
@@ -217,6 +236,236 @@ def aligned_reference(ref, start, stop, lag, drift):
         w = _SINC[p] * (1 - f) + _SINC[p + 1] * f
         out[s:s + SR] = np.einsum("ij,ijk->ik", w, src[(q - lo)[:, None] + offsets])
     return out
+
+
+def placed_reference(ref, start, stop, places):
+    """Reference samples as they line up with Mix samples start..stop, silent where it does not play."""
+    if len(places) == 1:
+        return aligned_reference(ref, start, stop, *places[0][2:])
+    out = np.zeros((stop - start, ref.shape[1]), np.float32)
+    for i, (first, last, lag, drift) in enumerate(places):
+        a, b = max(start, first), min(stop, last)
+        if a >= b:
+            continue
+        level = np.ones(b - a, np.float32)
+        # editors fade a cut for a moment; a hard one here would add a click the Mix does not have
+        if i > 0:
+            level = np.minimum(level, (np.arange(a, b, dtype=np.float32) - first) / JOIN)
+        if i < len(places) - 1:
+            level = np.minimum(level, (last - np.arange(a, b, dtype=np.float32)) / JOIN)
+        out[a - start:b - start] = aligned_reference(ref, a, b, lag, drift) * level[:, None]
+    return out
+
+
+# ----------------------------------------------------------------- repeats
+
+PIECE = SR  # the Mix is searched for repeats in pieces of this length
+JOIN = SR // 500  # fade out and in where the Reference starts over
+CLEAR = 1.3  # a match counts when it stands out this much from the next best
+SWITCH = 1.2  # evidence needed to believe the Reference starts over, in fifths of a second of clear match
+
+
+def _match(cross, size):
+    """Correlation from a cross spectrum. Whitened only partly, so bass-heavy music keeps its say."""
+    mag = np.abs(cross)
+    return np.abs(sfft.irfft(cross / (mag + 1e-9 * mag.max() + 1e-20) ** 0.7, size, workers=-1))
+
+
+def _find_repeats(mix, ref, lag, drift, starts):
+    """Places where the Reference plays, given the first one found. Usually only that one."""
+    whole = [(0, len(mix), lag, drift)]
+    lags = [lag]
+    mono = np.asarray(ref).mean(1)
+    for begin, size, positions in starts:
+        new = [begin * (1 + drift) + p for p in positions]
+        new = [n for n in new if min(abs(n - known) for known in lags) > SR // 20]  # reflections are not repeats
+        if new:
+            score = _scores(mix, mono, begin, size, [*lags, *new], drift)
+            best = int(score.argmax())
+            if best >= len(lags) and score[best] > CLEAR * np.delete(score, best).max():
+                lags.append(new[best - len(lags)])
+    if len(lags) == 1:
+        return whole
+    places = _refine_places(mix, ref, _best_lag_over_time(mix, mono, lags, drift), drift)
+    return _exact_cuts(mix, ref, places) if len(places) > 1 else whole
+
+
+def _scores(mix, mono, begin, size, lags, drift):
+    """How well the piece of the Mix at `begin` matches the Reference at each lag; 0 where it does not play."""
+    taper = np.hanning(size).astype(np.float32)
+    spec = sfft.rfft(_cut(np.asarray(mix[max(0, begin):begin + size]).mean(1), min(0, begin), size) * taper, 2 * size)
+    out = np.zeros(len(lags))
+    for i, lag in enumerate(lags):
+        at = int(round((begin + size / 2) * (1 + drift) - lag)) - size // 2  # drift within a piece is negligible
+        if -size < at < len(mono):
+            corr = _match(spec * np.conj(sfft.rfft(_cut(mono, at, size) * taper, 2 * size)), 2 * size)
+            out[i] = max(corr[:SR // 100].max(), corr[-SR // 100:].max())
+    return out
+
+
+def _cut(x, at, size):
+    """x[at:at + size], with silence where that reaches past the ends."""
+    part = x[max(0, at):max(0, at + size)]
+    before = max(0, -at)
+    return np.pad(part, (before, size - before - len(part)))
+
+
+def _likely_starts(mix, ref):
+    """(begin, size, positions) per piece of the Mix: the piece of `size` samples at `begin` probably hears
+    the Reference start at one of `positions`, counted in samples from `begin`."""
+    sr, down = 8000, SR // 8000
+    length = sfft.next_fast_len(len(ref) // down + 1 + PIECE // down, real=True)
+    ref_spec = np.conj(sfft.rfft(resample_poly(np.asarray(ref).mean(1), 1, down).astype(np.float32), length, workers=-1))
+    near = sr // 20
+    pieces = [(begin, size) for size in (PIECE, PIECE // 2) if size <= len(mix)  # short pieces catch short repeats
+              for begin in (*range(0, len(mix) - size, size // 2), len(mix) - size)]
+
+    def search(piece):
+        begin, size = piece
+        x = resample_poly(np.asarray(mix[begin:begin + size]).mean(1), 1, down).astype(np.float32)
+        if np.abs(x).max() < 1e-4:
+            return None
+        taper = np.hanning(size // down).astype(np.float32)
+        corr = _match(sfft.rfft(x * taper, length) * ref_spec, length)
+        positions = []
+        for _ in range(3):
+            k = int(corr.argmax())
+            positions.append((k if k < size // down else k - length) * down)
+            corr[np.arange(k - near, k + near) % length] = 0
+        return begin, size, positions
+
+    return [found for found in _parallel(search, pieces) if found]
+
+
+def _best_lag_over_time(mix, mono, lags, drift):
+    """Which lag plays when: strongest match in each piece, without needless switching."""
+    hop = PIECE // 5
+    middles = np.arange(hop // 2, len(mix), hop)
+    score = np.array(_parallel(lambda m: _scores(mix, mono, int(m) - PIECE // 2, PIECE, lags, drift), middles))
+    score /= score.max(1, keepdims=True) + 1e-20
+    total, back = score[0], np.zeros(score.shape, int)
+    for j in range(1, len(middles)):
+        best = int(total.argmax())
+        switch = total[best] - SWITCH > total
+        back[j] = np.where(switch, best, np.arange(len(lags)))
+        total = np.where(switch, total[best] - SWITCH, total) + score[j]
+    path = [int(total.argmax())]
+    for j in range(len(middles) - 1, 0, -1):
+        path.append(back[j, path[-1]])
+    path = np.array(path[::-1])
+    cuts = np.flatnonzero(np.diff(path)) + 1
+    edges = [0, *(int(middles[c]) - hop // 2 for c in cuts), len(mix)]
+    return [(a, b, lags[path[c]], drift) for a, b, c in zip(edges[:-1], edges[1:], [0, *cuts])]
+
+
+def _refine_places(mix, ref, places, drift):
+    """Exact lag per place and one drift for all; places that do not line up are dropped."""
+    middle = [(a + b) / 2 for a, b, _, _ in places]
+    # a drift measured inside one short Reference is mostly noise, so start without any
+    lags = [lag - drift * m for (_, _, lag, _), m in zip(places, middle)]
+    drift = 0.0
+    for margin in (SR // 50, 480, 48):
+        def measure(i):
+            a, b = places[i][:2]
+            a, b = max(a, int(lags[i])), min(b, int(lags[i] + len(ref)))
+            size = min(4 * SR, (b - a) // 480 * 480)  # lengths with large prime factors transform slowly
+            if size < SR // 4:
+                return np.zeros((3, 0))
+            t, y = _measure_lags(mix, ref, lags[i], drift, margin, 30, (a, b), size, map)
+            return np.stack([t, y, np.full(len(t), i)])
+
+        t, y, owner = np.concatenate(_parallel(measure, range(len(places))), 1)
+        if not len(t):
+            return []
+        owner = owner.astype(int)
+        base = {i: np.median(y[owner == i]) for i in set(owner)}
+        good = np.array([abs(v - base[i]) < 3 for v, i in zip(y, owner)])
+        t, y, owner = t[good], y[good], owner[good]
+        base = sorted(set(owner))
+        centred = [np.r_[v[owner == i] - v[owner == i].mean()] for v in (t, y) for i in base]
+        dt, dy = np.concatenate(centred[:len(base)]), np.concatenate(centred[len(base):])
+        slope = float(dt @ dy / (dt @ dt)) if dt @ dt > 0 else 0.0
+        if abs(slope) * max(np.ptp(t[owner == i]) for i in base) < 0.15:
+            slope = 0.0
+        for i in base:
+            mine = owner == i
+            lags[i] += float(np.median(y[mine] - slope * t[mine]))
+        drift -= slope
+        places = [p for i, p in enumerate(places) if i in base]
+        lags = [v for i, v in enumerate(lags) if i in base]
+    lags = _same_room(mix, ref, places, lags, drift)
+    if drift == 0:  # copies on one timeline sit a whole number of samples apart
+        lags = [lags[0] + round(v - lags[0]) for v in lags]
+    return _joined((a, b, v, drift) for (a, b, _, _), v in zip(places, lags))
+
+
+def _joined(places):
+    """Neighbours with the same lag made one: there the music just goes on."""
+    out = []
+    for start, stop, lag, drift in places:
+        if out and abs(out[-1][2] - lag) < 1:
+            out[-1] = (out[-1][0], stop, *out[-1][2:])
+        else:
+            out.append((start, stop, lag, drift))
+    return out
+
+
+def _same_room(mix, ref, places, lags, drift):
+    """Lags corrected so every place hears the same room as the longest one.
+
+    A short piece can line up with a loud reflection instead of the direct sound. Its room response
+    is then the same as the others', only shifted.
+    """
+    margin = SR // 50
+
+    def listen(i):
+        a, b = max(places[i][0], int(lags[i])), min(places[i][1], int(lags[i] + len(ref)))
+        size = min(4 * SR, (b - a) // 480 * 480)  # lengths with large prime factors transform slowly
+        taper = np.hanning(size).astype(np.float32)
+        total = np.zeros(2 * margin)
+        for begin in range(a, b - size + 1, size // 2):
+            r = aligned_reference(ref, begin, begin + size, lags[i], drift).mean(1) * taper
+            corr = _phat(np.asarray(mix[begin:begin + size]).mean(1) * taper, sfft.rfft(r, 2 * size), 2 * size)
+            total += np.r_[corr[-margin:], corr[:margin]]
+        return total, b - a
+
+    responses, lengths = zip(*_parallel(listen, range(len(places))))
+    model = responses[int(np.argmax(lengths))]
+    fixed = []
+    for response, lag in zip(responses, lags):
+        match = np.correlate(response, model, "full")
+        k = int(match.argmax())
+        others = np.r_[match[:max(0, k - 8)], match[k + 9:]]
+        shift = k - (2 * margin - 1)
+        clear = abs(shift) > 3 and match[k] > CLEAR * others.max()
+        fixed.append(lag + shift if clear else lag)
+    return fixed
+
+
+def _exact_cuts(mix, ref, places):
+    """Move each change of place to the sample where the next one starts to fit better."""
+    cuts = [0, *(p[0] for p in places[1:]), len(mix)]
+    for i in range(1, len(places)):
+        one, two = places[i - 1][2:], places[i][2:]
+        lo, hi = max(cuts[i - 1], cuts[i] - PIECE), min(cuts[i + 1], cuts[i] + PIECE)
+        size = sfft.next_fast_len(2 * (hi - lo), real=True)
+        heard = np.asarray(mix[lo:hi]).mean(1)
+        before, after = _parallel(lambda place: aligned_reference(ref, lo, hi, *place).mean(1), (one, two))
+        for _ in range(3):
+            c = cuts[i] - lo
+            spec, played = sfft.rfft(heard, size), sfft.rfft(np.r_[before[:c], after[c:]], size)
+            power = _smooth(np.abs(played) ** 2, 401)
+            cross = spec * np.conj(played)
+            path = (_smooth(cross.real, 401) + 1j * _smooth(cross.imag, 401)) / (power + 1e-6 * power.max() + 1e-20)
+            # weigh down frequencies where speech is loud
+            weight = 1 / np.sqrt(_smooth(np.abs(spec - path * played) ** 2, 401) + 1e-6 * np.mean(np.abs(spec) ** 2) + 1e-20)
+            x, a, b = (sfft.irfft(z * weight, size)[:hi - lo] for z in
+                       (spec, path * sfft.rfft(before, size), path * sfft.rfft(after, size)))
+            misfit = np.cumsum((x - a) ** 2 - (x - b) ** 2)
+            cuts[i] = lo + 1 + int(np.argmin(misfit))
+    kept = [i for i in range(len(places)) if cuts[i + 1] - cuts[i] > SR // 20]  # a sliver is no section
+    ends = [*(cuts[i] for i in kept[1:]), len(mix)]
+    return _joined((a, b, *places[i][2:]) for a, b, i in zip([0, *ends[:-1]], ends, kept))
 
 
 # ------------------------------------------------------------- subtraction
@@ -328,7 +577,7 @@ def _windows(total):
     return list(range(0, max(1, total - size // 2), size // 2)), size
 
 
-def _pick_taps(mix, ref, lag, drift):
+def _pick_taps(mix, ref, places):
     """Digital or Acoustic Mix? Keep the filter length that best predicts unseen frames.
 
     Returns it with how much quieter those frames got, in dB.
@@ -338,12 +587,16 @@ def _pick_taps(mix, ref, lag, drift):
     starts, size = _windows(len(mix))
 
     def loudness(start):
-        a, b = max(0, int(start - lag)), min(len(ref), int(start - lag) + size)
-        return 0.0 if b <= a else float(np.sum(np.square(ref[a:b:16], dtype=np.float64)))
+        total = 0.0
+        for first, last, lag, _ in places:
+            a = max(0, int(max(start, first) - lag))
+            b = min(len(ref), int(min(start + size, last) - lag))
+            total += 0.0 if b <= a else float(np.sum(np.square(ref[a:b:16], dtype=np.float64)))
+        return total
 
     start = max(starts, key=loudness)
     stop = min(len(mix), start + size)
-    r = aligned_reference(ref, start, stop, lag, drift)
+    r = placed_reference(ref, start, stop, places)
     ref_specs = [_stft(r[:, c])[4::5] for c in range(r.shape[1])]  # every fifth bin is plenty
     mix_spec = _stft(np.asarray(mix[start:stop]).mean(1))[4::5]
     seen = (np.arange(mix_spec.shape[1]) // 94) % 2 == 0  # alternate seconds
@@ -362,7 +615,7 @@ def _pick_taps(mix, ref, lag, drift):
     return taps, removed[taps]
 
 
-def estimate_music(mix, ref, lag, drift, taps, out, progress=lambda f: None):
+def estimate_music(mix, ref, places, taps, out, progress=lambda f: None):
     """Write the music as heard in the Mix into `out` (same shape as mix)."""
     total = len(mix)
     starts, size = _windows(total)
@@ -371,7 +624,7 @@ def estimate_music(mix, ref, lag, drift, taps, out, progress=lambda f: None):
     out[:] = 0
     for i, start in enumerate(starts):
         stop = min(total, start + size)
-        r = aligned_reference(ref, start, stop, lag, drift)
+        r = placed_reference(ref, start, stop, places)
         fade = np.ones(stop - start)
         if i > 0:
             fade[:hop] = ramp
