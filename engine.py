@@ -24,7 +24,8 @@ GAIN_SMOOTH_FRAMES = 19  # ~200 ms, first guess of the volume curve
 GAIN_STIFFNESS = 1e4  # evidence needed to bend the volume curve; more misses fast ducking, less lets speech shake it
 SHORT_TAPS = 2  # Digital Mix: gain and EQ
 LONG_TAPS = 24  # Acoustic Mix: ~250 ms of room
-MIN_REMOVED_DB = 1.5  # below this the Reference is not in the Mix (wrong songs reach 0.4, right ones 4+)
+CANDIDATES = 5  # places in the Reference to try before giving up
+MIN_REMOVED_DB = 1.5  # below this the Reference is not in the Mix (wrong songs reach 0.4, right ones 2+)
 
 NOT_FOUND = "The music was not found in the Mix. Check that the Reference is the same recording."
 
@@ -74,8 +75,8 @@ def _phat(mix, ref_spec, size):
     return sfft.irfft(cross / (np.abs(cross) + 1e-9 * np.abs(cross).max() + 1e-20), size, workers=-1)
 
 
-def _coarse_lag(mix, ref):
-    """Lag in seconds such that mix(t) matches ref(t - lag), plus its score."""
+def _coarse_lags(mix, ref):
+    """Likely lags in seconds, best first, such that mix(t) matches ref(t - lag), each with its score."""
     sr = 8000
     ref8 = resample_poly(np.asarray(ref).mean(1), 1, SR // sr).astype(np.float32)
     chunk = min(10 * sr, len(mix) // (SR // sr))
@@ -99,10 +100,15 @@ def _coarse_lag(mix, ref):
     if not found:
         raise IsolationError("The Mix is silent.")
     lags, scores = np.array(found).T
-    # repeated bars give false peaks; the true lag is the one most chunks agree on
-    votes = [scores[np.abs(lags - lag) < 0.05].sum() for lag in lags]
-    best = np.abs(lags - lags[int(np.argmax(votes))]) < 0.05
-    return float(np.median(lags[best])), float(scores[best].max())
+    # repeated bars give false peaks; the true lag is usually the one most chunks agree on
+    votes = np.array([scores[np.abs(lags - lag) < 0.05].sum() for lag in lags])
+    likely = []
+    while len(likely) < CANDIDATES and votes.max() > 0:
+        top = lags[int(votes.argmax())]
+        near = np.abs(lags - top) < 0.05
+        likely.append((float(np.median(lags[near])), float(scores[near].max())))
+        votes[np.abs(lags - top) < 0.1] = 0
+    return likely
 
 
 def _measure_lags(mix, ref, lag, drift, margin, windows):
@@ -153,15 +159,29 @@ def _consensus_line(t, y, tolerance):
 
 
 def locate(mix, ref):
-    """Return (lag, drift): music at Mix sample n is Reference sample n*(1+drift) - lag."""
-    lag, score = _coarse_lag(mix, ref)
+    """Return (lag, drift, taps): music at Mix sample n is Reference sample n*(1+drift) - lag.
+
+    Votes alone can prefer a repeated bar, so a place counts only if removing the music
+    there makes the Mix quieter. taps is the filter length that did so best.
+    """
+    for coarse, score in _coarse_lags(mix, ref):
+        refined = _refine_lag(mix, ref, coarse, score)
+        if refined:
+            taps, removed = _pick_taps(mix, ref, *refined)
+            if removed >= MIN_REMOVED_DB:
+                return *refined, taps
+    raise IsolationError(NOT_FOUND)
+
+
+def _refine_lag(mix, ref, lag, score):
+    """Exact (lag, drift) in samples from a lag in seconds, or None if the music does not line up."""
     lag, drift = float(round(lag * SR)), 0.0
     # clock drift blurs the first measurement, so measure again on the corrected Reference
     for margin, tolerance, windows in ((SR // 10, 2.0, 120), (480, 0.5, 30), (48, 0.25, 30)):
         t, y = _measure_lags(mix, ref, lag, drift, margin, windows)
         if len(t) < 3:
             if score < 10:
-                raise IsolationError(NOT_FOUND)
+                return None
             break
         slope, base = _consensus_line(t, y, tolerance)
         lag, drift = lag + base, drift - slope
@@ -302,11 +322,21 @@ def _fit(mix_spec, ref_specs, taps, frames=None, rounds=4):
     return music
 
 
-def _pick_taps(mix, ref, lag, drift, starts, size):
+def _windows(total):
+    """Window starts and length; neighbours overlap by half."""
+    size = int(WINDOW_S * SR)
+    return list(range(0, max(1, total - size // 2), size // 2)), size
+
+
+def _pick_taps(mix, ref, lag, drift):
     """Digital or Acoustic Mix? Keep the filter length that best predicts unseen frames.
+
+    Returns it with how much quieter those frames got, in dB.
 
     A Reference that does not make unseen frames quieter is not the music in the Mix.
     """
+    starts, size = _windows(len(mix))
+
     def loudness(start):
         a, b = max(0, int(start - lag)), min(len(ref), int(start - lag) + size)
         return 0.0 if b <= a else float(np.sum(np.square(ref[a:b:16], dtype=np.float64)))
@@ -329,17 +359,14 @@ def _pick_taps(mix, ref, lag, drift, starts, size):
     clearest = np.argsort(np.maximum(*drop.values()))[-len(before) // 10:]
     removed = {taps: float(np.mean(d[clearest])) for taps, d in drop.items()}
     taps = max(removed, key=removed.get)
-    return taps, removed
+    return taps, removed[taps]
 
 
-def estimate_music(mix, ref, lag, drift, out, progress=lambda f: None):
+def estimate_music(mix, ref, lag, drift, taps, out, progress=lambda f: None):
     """Write the music as heard in the Mix into `out` (same shape as mix)."""
-    total, size = len(mix), int(WINDOW_S * SR)
+    total = len(mix)
+    starts, size = _windows(total)
     hop = size // 2
-    starts = list(range(0, max(1, total - hop), hop))
-    taps, removed = _pick_taps(mix, ref, lag, drift, starts, size)
-    if removed[taps] < MIN_REMOVED_DB:
-        raise IsolationError(NOT_FOUND)
     ramp = np.sin((np.arange(hop) + 0.5) / hop * np.pi / 2) ** 2
     out[:] = 0
     for i, start in enumerate(starts):
@@ -356,4 +383,3 @@ def estimate_music(mix, ref, lag, drift, out, progress=lambda f: None):
                 music = _fit(_stft(np.asarray(mix[start:stop, c])), specs, taps)
                 out[start:stop, c] += (_istft(music, stop - start) * fade).astype(np.float32)
         progress((i + 1) / len(starts))
-    return taps, removed

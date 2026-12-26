@@ -58,10 +58,10 @@ class Job:
             if shutil.disk_usage(self.folder).free < 2.5 * self.mix.nbytes:
                 raise IsolationError("Not enough free disk space for this recording.")
             self._stage("Finding the music in the Mix", 0.05, 0.15)
-            lag, drift = engine.locate(self.mix, ref)
+            lag, drift, taps = engine.locate(self.mix, ref)
             self.music = self._array("music.f32")
-            taps, removed = engine.estimate_music(
-                self.mix, ref, lag, drift, self.music, self._stage("Removing the music", 0.15, 0.7))
+            engine.estimate_music(
+                self.mix, ref, lag, drift, taps, self.music, self._stage("Removing the music", 0.15, 0.7))
             self.clean = self._array("clean.f32")
             cleanup.clean(self.mix, self.music, self.clean, self.folder,
                           self._stage("Cleaning the voice", 0.7, 0.98))

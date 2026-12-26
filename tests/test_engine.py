@@ -16,9 +16,9 @@ SECONDS = 30
 
 
 def removed_db(pair):
-    lag, drift = engine.locate(pair["mix"], pair["ref"])
+    lag, drift, taps = engine.locate(pair["mix"], pair["ref"])
     music = np.zeros_like(pair["mix"])
-    engine.estimate_music(pair["mix"], pair["ref"], lag, drift, music)
+    engine.estimate_music(pair["mix"], pair["ref"], lag, drift, taps, music)
     return 20 * np.log10(pairs.rms(pair["music"]) / pairs.rms(pair["music"] - music)), drift
 
 
@@ -29,6 +29,13 @@ def test_removes_music(monkeypatch, kind, minimum, drift, song):
     removed, found = removed_db(pairs.make(kind, SECONDS))
     assert removed > minimum
     assert abs(found - drift) < 0.5e-6
+
+
+def test_finds_quiet_music_when_a_repeated_bar_gets_more_votes(monkeypatch):
+    monkeypatch.setattr(pairs, "MUSIC", pairs.OTHER)
+    removed, found = removed_db(pairs.make("acoustic", SECONDS, 0))
+    assert removed > 10
+    assert abs(found - 40e-6) < 0.5e-6
 
 
 @pytest.mark.parametrize("kind", ["digital", "acoustic"])
