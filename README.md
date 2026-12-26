@@ -28,4 +28,6 @@ Needs an Apple Silicon Mac, `uv` and `ffmpeg`. The first start downloads the AI 
 | `job.py` | Runs one recording from files to Export |
 | `server.py`, `web/index.html` | Local page |
 
+Work in progress and next steps: `HANDOFF.md`. Scores: `.venv/bin/python tests/bench.py`.
+
 Words used in the code are defined in `CONTEXT.md`. Tests: `uv run pytest`.
