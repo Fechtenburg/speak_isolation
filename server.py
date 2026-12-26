@@ -92,7 +92,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "error": job.error, "info": job.info, "transcript": job.transcript})
             if self.command == "PUT" and match[2] in ("mix", "reference") and job.state == "waiting":
                 return self.upload(job, match[2], query.get("name", "file"))
-            if action == ("POST", "start") and job.state == "waiting" and len(job.files) == 2:
+            if action == ("POST", "start") and job.state == "waiting" and "mix" in job.files:
                 job.state = "working"
                 in_turn(job.run)
                 return self.reply({})

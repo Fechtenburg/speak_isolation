@@ -38,20 +38,21 @@
   .marks { display:grid; grid-template-columns:1fr 1fr 1fr; font-size:14px; }
   .marks button { background:none; color:var(--dim); padding:4px 0; font-weight:500; text-align:left; }
   .marks button:nth-child(2) { text-align:center; } .marks button:nth-child(3) { text-align:right; }
+  .marks button:nth-child(3) { grid-column:3; }
   .marks button[aria-pressed=true] { color:var(--voice); }
 </style>
 </head>
 <body>
 <main>
   <h1>Speak Isolation</h1>
-  <p class="dim" id="lead">Add the recording and the same music on its own. Files stay on this computer.</p>
+  <p class="dim" id="lead">Add a recording. If music plays in it, add the same music too. Files stay on this computer.</p>
 
   <section id="pick">
     <div class="drops">
-      <label class="drop" id="drop-mix"><input type="file" id="mix" accept="audio/*,video/*,.mkv"><b>Mix</b><span class="dim">Speech with music on top. Sound or video.</span></label>
-      <label class="drop" id="drop-reference"><input type="file" id="reference" accept="audio/*,video/*,.mkv"><b>Reference</b><span class="dim">Only the music. Must be the same recording.</span></label>
+      <label class="drop" id="drop-mix"><input type="file" id="mix" accept="audio/*,video/*,.mkv"><b>Mix</b><span class="dim">Speech with noise or music. Sound or video.</span></label>
+      <label class="drop" id="drop-reference"><input type="file" id="reference" accept="audio/*,video/*,.mkv"><b>Reference (optional)</b><span class="dim">Only the music. Must be the same recording.</span></label>
     </div>
-    <button id="go" disabled>Isolate speech</button>
+    <button id="go" disabled>Isolate speech</button> <button class="quiet" id="drop-music" hidden>Remove Reference</button>
   </section>
 
   <section id="busy" hidden>
@@ -65,7 +66,7 @@
     <div class="slider">
       <div class="row"><label for="isolation">Isolation</label><span class="push time" id="value"></span></div>
       <input type="range" id="isolation" min="0" max="100" value="50">
-      <div class="marks"><button data-to="0">Original Mix</button><button data-to="50">Music removed</button><button data-to="100">Plus AI cleanup</button></div>
+      <div class="marks"><button data-to="0">Original Mix</button><button data-to="50">Music removed</button><button data-to="100">AI cleanup</button></div>
     </div>
     <div class="row"><button id="export">Export</button><button class="quiet" id="again">New recording</button><span class="dim" id="saved" aria-live="polite"></span></div>
     <div class="words">
@@ -98,9 +99,20 @@ function choose(role, file) {
   files[role] = file;
   $("drop-" + role).classList.add("full");
   $("drop-" + role).querySelector("span").textContent = file.name;
-  $("go").disabled = !(files.mix && files.reference);
+  $("go").disabled = !files.mix;
+  $("drop-music").hidden = !files.reference;
   fail("");
 }
+const referenceHint = $("drop-reference").querySelector("span").textContent;
+$("drop-music").onclick = () => {
+  delete files.reference;
+  $("reference").value = "";  // the same file can be chosen again
+  $("drop-reference").classList.remove("full");
+  $("drop-reference").querySelector("span").textContent = referenceHint;
+  $("drop-music").hidden = true;
+  fail("");
+  $("reference").focus();
+};
 for (const role of ["mix", "reference"]) {
   const zone = $("drop-" + role);
   $(role).onchange = e => choose(role, e.target.files[0]);
@@ -116,7 +128,7 @@ $("go").onclick = async () => {
   $("bar").value = 0; $("step").textContent = "Loading files";
   try {
     job = "/" + (await (await api("", { method: "POST" })).json()).id;
-    for (const role of ["mix", "reference"])
+    for (const role of Object.keys(files))
       await api(`${job}/${role}?name=${encodeURIComponent(files[role].name)}`, { method: "PUT", body: files[role] });
     await api(job + "/start", { method: "POST" });
     for (;;) {
@@ -133,6 +145,7 @@ $("go").onclick = async () => {
 // ---------- isolation: the only place that turns the slider into a blend
 function blend() {
   const v = $("isolation").value / 50;
+  if (!info.music) return [1 - v / 2, 0, v / 2];  // no music step: straight from Mix to Clean Residual
   return v <= 1 ? [1 - v, v, 0] : [0, 2 - v, v - 1];
 }
 // what you hear and export: the voice at a set loudness, held back where peaks would pass -1.5 dBFS
@@ -153,7 +166,7 @@ function moved() {
 }
 $("isolation").oninput = () => {
   const v = +$("isolation").value;
-  setIsolation(Math.abs(v - 50) <= 1 ? 50 : v);
+  setIsolation(info.music && Math.abs(v - 50) <= 1 ? 50 : v);
 };
 // arrow keys must be able to leave the snap point
 $("isolation").onkeydown = e => {
@@ -170,12 +183,14 @@ const now = () => playing ? Math.min(info.samples, Math.max(position, position +
 function open() {
   show("listen");
   $("lead").textContent = info.name;
-  $("facts").textContent = `${info.kind}, music offset ${info.offset.toFixed(2)} s, clock drift ${info.drift_ppm.toFixed(1)} ppm`;
+  const m = info.music;
+  $("facts").textContent = m ? `${m.kind}, music offset ${m.offset.toFixed(2)} s, clock drift ${m.drift_ppm.toFixed(1)} ppm` : "No Reference, AI cleanup only";
+  document.querySelector('[data-to="50"]').hidden = !m;
   ctx ??= new AudioContext({ sampleRate: info.rate });
   gainNodes.forEach(g => g.disconnect());
   gainNodes = gains().map(g => { const n = ctx.createGain(); n.gain.value = g; n.connect(ctx.destination); return n; });
   position = 0;
-  setIsolation(50);
+  setIsolation(info.music ? 50 : 100);
 }
 function stop() {
   position = now(); playing = false; run++;

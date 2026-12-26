@@ -1,4 +1,4 @@
-"""One Mix + Reference pair, from files to Export."""
+"""One Mix, with or without a Reference, from files to Export."""
 
 import json
 import re
@@ -52,24 +52,28 @@ class Job:
             self._stage("Reading files", 0, 0.05)
             self.video = engine.probe(self.files["mix"])["video"]
             self.mix = engine.decode(self.files["mix"], self.folder / "mix.f32")
-            ref = engine.decode(self.files["reference"], self.folder / "reference.f32")
-            if min(len(self.mix), len(ref)) < 5 * SR:
-                raise IsolationError("Both files must be at least 5 seconds long.")
+            ref = (engine.decode(self.files["reference"], self.folder / "reference.f32")
+                   if "reference" in self.files else None)
+            if min(len(x) for x in (self.mix, ref) if x is not None) < 5 * SR:
+                raise IsolationError("Files must be at least 5 seconds long.")
             if shutil.disk_usage(self.folder).free < 2.5 * self.mix.nbytes:
                 raise IsolationError("Not enough free disk space for this recording.")
-            self._stage("Finding the music in the Mix", 0.05, 0.15)
-            lag, drift, taps = engine.locate(self.mix, ref)
-            self.music = self._array("music.f32")
-            engine.estimate_music(
-                self.mix, ref, lag, drift, taps, self.music, self._stage("Removing the music", 0.15, 0.7))
+            self.music = self._array("music.f32")  # silent until estimated, so without a Reference the Residual is the Mix
+            found = None
+            if ref is not None:
+                self._stage("Finding the music in the Mix", 0.05, 0.15)
+                lag, drift, taps = engine.locate(self.mix, ref)
+                engine.estimate_music(
+                    self.mix, ref, lag, drift, taps, self.music, self._stage("Removing the music", 0.15, 0.7))
+                found = {"offset": lag / SR, "drift_ppm": drift * 1e6,
+                         "kind": "Digital Mix" if taps == engine.SHORT_TAPS else "Acoustic Mix"}
             self.clean = self._array("clean.f32")
             cleanup.clean(self.mix, self.music, self.clean, self.folder,
-                          self._stage("Cleaning the voice", 0.7, 0.98))
+                          self._stage("Cleaning the voice", 0.7 if found else 0.05, 0.98))
             self._stage("Drawing the waveform", 0.98, 1)
             self.info = {
                 "name": self.names["mix"], "channels": self.mix.shape[1], "samples": len(self.mix),
-                "rate": SR, "video": self.video, "offset": lag / SR, "drift_ppm": drift * 1e6,
-                "kind": "Digital Mix" if taps == engine.SHORT_TAPS else "Acoustic Mix",
+                "rate": SR, "video": self.video, "music": found,
                 "peaks": self._peaks(1000), "level": self._level(),
             }
             self.state, self.progress = "ready", 1.0

@@ -1,19 +1,19 @@
 # Speak Isolation
 
-Recovers speech buried under loud music, by removing a known copy of that music from the recording.
+Recovers speech from a recording: a known copy of the music in it is removed, and AI cleans up the rest.
 
 ## Language
 
 **Mix**:
-A recording containing speech and music together.
+A recording containing speech together with music, noise or both.
 _Avoid_: Mixed file, master, source
 
 **Reference**:
-A music-only copy of the music heard in the Mix.
+A music-only copy of the music heard in the Mix. Optional: without music there is none.
 _Avoid_: Music file, backing track, instrumental
 
 **Residual**:
-What remains of the Mix after the Reference is removed; ideally only speech.
+What remains of the Mix after the Reference is removed; ideally only speech. Without a Reference it equals the Mix.
 _Avoid_: Output, isolated speech, vocals
 
 **Clean Residual**:
@@ -21,7 +21,7 @@ A Residual that has also been through AI speech cleanup, intended for publishing
 _Avoid_: Final, enhanced, denoised file
 
 **Isolation**:
-How far the listener has moved from the Mix (0) through the Residual (50) to the Clean Residual (100).
+How far the listener has moved from the Mix (0) through the Residual (50) to the Clean Residual (100). Without a Reference, straight from Mix to Clean Residual.
 _Avoid_: Strength, amount, gain
 
 **Export**:
@@ -46,7 +46,8 @@ _Avoid_: Live mix, room recording
 
 ## Relationships
 
-- A **Mix** is either a **Digital Mix** or an **Acoustic Mix**
+- A **Mix** with a **Reference** is either a **Digital Mix** or an **Acoustic Mix**
+- A **Mix** has at most one **Reference**
 - Removing the **Reference** from a **Mix** yields one **Residual**
 - Each **Residual** has one **Clean Residual**
 - An **Export** is made from one **Mix** at one **Isolation**

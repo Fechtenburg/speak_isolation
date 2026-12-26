@@ -1,12 +1,12 @@
 # Speak Isolation
 
-Recovers speech buried under loud music, when you also have the music on its own.
+Recovers speech from a noisy recording. If loud music covers it and you have that music on its own, it removes the music exactly.
 
 Double-click `start.command` (or run `./start.command`). A page opens in your browser:
 
-1. Drop in the **Mix** (speech + music, sound or video) and the **Reference** (only the music).
+1. Drop in the **Mix** (speech with noise or music, sound or video). If music plays in it, also drop in the **Reference** (only the music).
 2. Press **Isolate speech**.
-3. Play, and move the **Isolation** slider: 0 is the original, 50 has the music removed, 100 adds AI cleanup.
+3. Play, and move the **Isolation** slider: 0 is the original, 50 has the music removed, 100 adds AI cleanup. Without a Reference it goes straight from the original (0) to AI cleanup (100).
 4. **Export** saves what you hear, with the voice at -16 LUFS, the usual loudness for the web (less if peaks would clip). Video in gives video out with an untouched picture; sound in gives WAV.
 5. **Write transcript** (optional) turns the speech into text. Click a line to hear it; save it as SRT or TXT.
 
@@ -15,6 +15,7 @@ Needs an Apple Silicon Mac, `uv` and `ffmpeg`. The first start downloads the AI 
 ## Limits
 
 - The Reference must be the same recording as in the Mix, playing once without cuts.
+- Without a Reference only the AI separates voice from noise. Steady noise works best. A room tone sample was tested and did not help, see `HANDOFF.md`.
 - Slow and quick volume changes are followed. Loops, cuts and other versions of the song are not.
 - Only the latest recording is kept, in `work/`, and it is deleted when the program starts or stops.
 
