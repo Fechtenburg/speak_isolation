@@ -1,6 +1,7 @@
 """One Mix + Reference pair, from files to Export."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import engine
 from engine import SR, IsolationError
 
 BLOCK = 10 * SR
+TARGET_LUFS = -16  # usual loudness for speech on the web
 AUDIO_FOR = {  # sound format per video container; the picture is never re-encoded
     ".mp4": ["-c:a", "aac", "-b:a", "320k"],
     ".m4v": ["-c:a", "aac", "-b:a", "320k"],
@@ -61,14 +63,14 @@ class Job:
             taps, removed = engine.estimate_music(
                 self.mix, ref, lag, drift, self.music, self._stage("Removing the music", 0.15, 0.7))
             self.clean = self._array("clean.f32")
-            cleanup.clean(lambda a, b: self.mix[a:b] - self.music[a:b], len(self.mix), self.clean,
-                          self.folder, self._stage("Cleaning the voice", 0.7, 0.98))
+            cleanup.clean(self.mix, self.music, self.clean, self.folder,
+                          self._stage("Cleaning the voice", 0.7, 0.98))
             self._stage("Drawing the waveform", 0.98, 1)
             self.info = {
                 "name": self.names["mix"], "channels": self.mix.shape[1], "samples": len(self.mix),
                 "rate": SR, "video": self.video, "offset": lag / SR, "drift_ppm": drift * 1e6,
                 "kind": "Digital Mix" if taps == engine.SHORT_TAPS else "Acoustic Mix",
-                "peaks": self._peaks(1000),
+                "peaks": self._peaks(1000), "level": self._level(),
             }
             self.state, self.progress = "ready", 1.0
         except IsolationError as error:
@@ -87,6 +89,18 @@ class Job:
         rows = [[round(float(np.abs(t).max(initial=0)), 4) for t in self.tracks(a, b)]
                 for a, b in zip(edges[:-1], edges[1:])]
         return [list(column) for column in zip(*rows)]
+
+    def _level(self):
+        """Gain that brings the voice, as heard in the Clean Residual, to the target loudness."""
+        run = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostats", "-f", "f32le", "-ar", str(SR), "-ac", str(self.mix.shape[1]),
+             "-i", self.folder / "clean.f32", "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
+            capture_output=True, text=True)
+        found = re.findall(r"I:\s+(-?[\d.]+) LUFS", run.stderr)
+        if run.returncode or not found:
+            raise RuntimeError(f"Could not measure loudness: {run.stderr.strip()[-300:]}")
+        loudness = float(found[-1])
+        return 1.0 if loudness < -60 else 10 ** ((TARGET_LUFS - loudness) / 20)  # near silence: leave it
 
     def export(self, gains):
         """Save the three tracks blended with the gains the player is using."""

@@ -1,4 +1,8 @@
-"""AI cleanup of a Residual: Demucs keeps the voice, DeepFilterNet quiets the pauses."""
+"""Cleanup of a Residual.
+
+Demucs keeps the voice, the known music guides removal of what is left of it,
+DeepFilterNet quiets the pauses.
+"""
 
 import subprocess
 from pathlib import Path
@@ -9,12 +13,16 @@ import torch
 from demucs.api import Separator
 from scipy.signal import resample_poly
 
-SR = 48_000
+from engine import SR, _istft, _smooth, _stft
+
 CHUNK = 60 * SR
 OVERLAP = 4 * SR
 FADE = SR
 # More attenuation makes pauses quieter but starts to eat the voice (measured in tests)
-ATTENUATION_DB = 14
+ATTENUATION_DB = 13
+LEAK_PERCENTILE = 3  # the quietest moments hold no voice; higher eats the voice when pauses are few
+LEAK_MARGIN = 8  # leftovers vary around the learned level; more margin costs voice
+MUSIC_FLOOR = 10 ** (-25 / 20)  # never mute fully, that sounds like warbling
 DEEP_FILTER = Path(__file__).parent / "bin" / "deep-filter"
 
 _separator = None
@@ -34,6 +42,27 @@ def _demucs(x):
     return voice if x.shape[1] == 2 else voice.mean(1, keepdims=True)
 
 
+def _suppress_leftovers(voice, music):
+    """Turn `voice` down where it is no louder than the leftovers `music` is expected to cause.
+
+    The leftovers are taken as the music times one leakage factor per frequency.
+    """
+    out = np.empty_like(voice)
+    for c in range(voice.shape[1]):
+        spec = _stft(voice[:, c])
+        power = np.abs(spec) ** 2
+        loud = _smooth(_smooth(np.abs(_stft(music[:, c])) ** 2, 9, 1), 9, 0)
+        ratio = _smooth(_smooth(power, 9, 1), 9, 0) / (loud + 1e-12)
+        # moments with little or no music say nothing about leakage
+        enough = np.maximum(np.median(loud, 1), 0.1 * loud.mean(1))[:, None]
+        ratio[loud < enough] = np.nan
+        leak = np.minimum(np.nanpercentile(ratio, LEAK_PERCENTILE, axis=1), 1)
+        leftovers = LEAK_MARGIN * _smooth(leak, 9)[:, None] * loud
+        gain = 1 - leftovers / (_smooth(_smooth(power, 5, 1), 5, 0) + 1e-12)
+        out[:, c] = _istft(spec * np.maximum(gain, MUSIC_FLOOR).astype(np.float32), len(voice))
+    return out
+
+
 def _deep_filter(x, folder):
     peak = float(np.abs(x).max())
     if peak < 1e-5:
@@ -50,12 +79,15 @@ def _deep_filter(x, folder):
     return y * (peak / 0.9)
 
 
-def clean(read, total, out, folder, progress=lambda f: None):
-    """Write the Clean Residual into `out`; read(start, stop) returns the Residual."""
+def clean(mix, music, out, folder, progress=lambda f: None):
+    """Write the Clean Residual into `out`; `music` is the estimated music inside `mix`."""
+    total = len(mix)
     starts = list(range(0, max(1, total - OVERLAP), CHUNK - OVERLAP))
     for i, start in enumerate(starts):
         stop = min(total, start + CHUNK)
-        y = _deep_filter(_demucs(read(start, stop)), Path(folder))
+        known = np.asarray(music[start:stop])
+        voice = _demucs(mix[start:stop] - known)
+        y = _deep_filter(_suppress_leftovers(voice, known), Path(folder))
         if i == 0:
             out[start:stop] = y
         else:

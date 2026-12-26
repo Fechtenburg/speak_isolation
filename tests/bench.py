@@ -45,6 +45,6 @@ if __name__ == "__main__":
         engine.estimate_music(p["mix"], p["ref"], lag, drift, music)
         residual = p["mix"] - music
         with tempfile.TemporaryDirectory() as folder:
-            cleanup.clean(lambda a, b: residual[a:b], len(residual), clean, folder)
+            cleanup.clean(p["mix"], music, clean, folder)
         for name, x in (("mix", p["mix"]), ("residual", residual), ("clean", clean)):
             print(f"{args.song:6}{kind:12}{name:9}{score(x, p['speech'])}", flush=True)

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy import fft as sfft
+from scipy.linalg import solveh_banded
 from scipy.ndimage import convolve1d
 from scipy.signal import resample_poly
 
@@ -19,7 +20,8 @@ N_FFT = 2048
 HOP = 512
 BAND = 64  # frequency bins handled at a time
 WINDOW_S = 30.0  # music path is treated as constant within one window
-GAIN_SMOOTH_FRAMES = 19  # ~200 ms, follows fades and ducking
+GAIN_SMOOTH_FRAMES = 19  # ~200 ms, first guess of the volume curve
+GAIN_STIFFNESS = 1e4  # evidence needed to bend the volume curve; more misses fast ducking, less lets speech shake it
 SHORT_TAPS = 2  # Digital Mix: gain and EQ
 LONG_TAPS = 24  # Acoustic Mix: ~250 ms of room
 MIN_REMOVED_DB = 1.5  # below this the Reference is not in the Mix (wrong songs reach 0.4, right ones 4+)
@@ -241,6 +243,28 @@ def _regressors(ref_specs, taps):
     return np.stack(columns, -1)
 
 
+def _volume_curve(num, den, start):
+    """Volume per frame as few straight lines: constant, fades and ducking, but no wobble from speech.
+
+    Least squares on num/den with a penalty on bends (L1 trend filter, solved by reweighting).
+    """
+    gain = start.astype(float)
+    tiny = 1e-6 * den.mean() + 1e-9  # frames without music follow their neighbours
+    num, den = num + tiny * gain, den + tiny
+    for _ in range(25):
+        weight = GAIN_STIFFNESS / (np.abs(np.diff(gain, 2)) + 1e-5)
+        bands = np.zeros((3, len(gain)))
+        bands[2] = den
+        bands[2, :-2] += weight
+        bands[2, 1:-1] += 4 * weight
+        bands[2, 2:] += weight
+        bands[1, 1:-1] -= 2 * weight
+        bands[1, 2:] -= 2 * weight
+        bands[0, 2:] = weight
+        gain = solveh_banded(bands, num)
+    return np.clip(gain, 0, 8).astype(np.float32)
+
+
 def _fit(mix_spec, ref_specs, taps, frames=None, rounds=4):
     """Estimate the music inside mix_spec.
 
@@ -267,10 +291,11 @@ def _fit(mix_spec, ref_specs, taps, frames=None, rounds=4):
             shape[band] = (regs @ filt.astype(np.complex64))[..., 0]
         # the added term stops a few near-silent bins from steering the volume of all others
         trust = 1 / (noise + 0.01 * np.abs(shape) ** 2)
-        num = _smooth(np.sum((np.conj(shape) * mix_spec).real * trust, 0), GAIN_SMOOTH_FRAMES)
-        den = _smooth(np.sum(np.abs(shape) ** 2 * trust, 0), GAIN_SMOOTH_FRAMES)
+        num = np.sum((np.conj(shape) * mix_spec).real * trust, 0).astype(float)
+        den = np.sum(np.abs(shape) ** 2 * trust, 0).astype(float)
         prior = 1e-3 * den.mean() + 1e-9
-        gain = np.clip((num + prior * gain) / (den + prior), 0, 8).astype(np.float32)
+        guess = (_smooth(num, GAIN_SMOOTH_FRAMES) + prior * gain) / (_smooth(den, GAIN_SMOOTH_FRAMES) + prior)
+        gain = _volume_curve(num, den, np.clip(guess, 0, 8))
         music = shape * gain
         power = _smooth(_smooth(np.abs(mix_spec - music) ** 2, 3, 1), 3, 0)
         noise = np.maximum(power, 1e-6 * energy) + 1e-12

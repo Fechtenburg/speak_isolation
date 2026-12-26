@@ -131,9 +131,16 @@ $("go").onclick = async () => {
 };
 
 // ---------- isolation: the only place that turns the slider into a blend
-function gains() {
+function blend() {
   const v = $("isolation").value / 50;
   return v <= 1 ? [1 - v, v, 0] : [0, 2 - v, v - 1];
+}
+// what you hear and export: the voice at a set loudness, held back where peaks would pass -1.5 dBFS
+const CEILING = 0.84;
+const heights = k => info.peaks[0].map((m, i) => k[0] * m + k[1] * info.peaks[1][i] + k[2] * info.peaks[2][i]);
+function gains() {
+  const k = blend(), level = Math.min(info.level, CEILING / Math.max(...heights(k), 1e-4));
+  return k.map(g => g * level);
 }
 function setIsolation(v) { $("isolation").value = v; moved(); }
 function moved() {
@@ -232,13 +239,13 @@ function draw() {
   if (c.width !== w * d) { c.width = w * d; c.height = h * d; }
   const g = c.getContext("2d"), css = getComputedStyle(document.documentElement);
   g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h);
-  const [mix, res, clean] = info.peaks, k = gains(), top = Math.max(...mix, 0.01);
+  const mix = info.peaks[0], heard = heights(blend()), top = Math.max(...mix, 0.01);
   const bars = (color, height) => {
     g.fillStyle = css.getPropertyValue(color);
     for (let i = 0; i < mix.length; i++) { const y = Math.min(1, height(i) / top) * h * 0.46; g.fillRect(i / mix.length * w, h / 2 - y, w / mix.length, 2 * y || 1); }
   };
   bars("--music", i => mix[i]);
-  bars("--voice", i => k[0] * mix[i] + k[1] * res[i] + k[2] * clean[i]);
+  bars("--voice", i => heard[i]);
   g.fillStyle = css.getPropertyValue("--text"); g.fillRect(now() / info.samples * w - 1, 0, 2, h);
   $("time").textContent = `${clock(now() / info.rate)} / ${clock(info.samples / info.rate)}`;
   markCue();

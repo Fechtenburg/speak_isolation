@@ -7,7 +7,7 @@ Double-click `start.command` (or run `./start.command`). A page opens in your br
 1. Drop in the **Mix** (speech + music, sound or video) and the **Reference** (only the music).
 2. Press **Isolate speech**.
 3. Play, and move the **Isolation** slider: 0 is the original, 50 has the music removed, 100 adds AI cleanup.
-4. **Export** saves what you hear. Video in gives video out with an untouched picture; sound in gives WAV.
+4. **Export** saves what you hear, with the voice at -16 LUFS, the usual loudness for the web (less if peaks would clip). Video in gives video out with an untouched picture; sound in gives WAV.
 5. **Write transcript** (optional) turns the speech into text. Click a line to hear it; save it as SRT or TXT.
 
 Needs an Apple Silicon Mac, `uv` and `ffmpeg`. The first start downloads the AI tools, and the first transcript downloads Whisper (1.6 GB). Your files never leave the computer.
@@ -23,7 +23,7 @@ Needs an Apple Silicon Mac, `uv` and `ffmpeg`. The first start downloads the AI 
 | File | Job |
 |---|---|
 | `engine.py` | Finds the music in the Mix, corrects offset and clock drift, learns volume, EQ and room, subtracts |
-| `cleanup.py` | Demucs, then DeepFilterNet limited to 14 dB |
+| `cleanup.py` | Demucs, then removal of leftover music guided by the known music, then DeepFilterNet limited to 13 dB |
 | `transcript.py` | Whisper speech to text, subtitles |
 | `job.py` | Runs one recording from files to Export |
 | `server.py`, `web/index.html` | Local page |

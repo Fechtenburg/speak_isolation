@@ -105,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
                 if action == ("POST", "export"):
                     body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                     gains = [float(g) for g in body["gains"]]
-                    if len(gains) != 3 or not all(math.isfinite(g) and 0 <= g <= 1 for g in gains):
+                    if len(gains) != 3 or not all(math.isfinite(g) and 0 <= g <= 1000 for g in gains):
                         return self.fail("Bad gains")
                     job.exported = job.export(gains)
                     return self.reply({"name": job.exported[1]})
