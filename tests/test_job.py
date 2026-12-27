@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-sys.path[:0] = [str(Path(__file__).parents[1]), str(Path(__file__).parent)]
+sys.path[:0] = [str(Path(__file__).parents[1] / "app"), str(Path(__file__).parent)]
 import cleanup
 import pairs
 from job import Job

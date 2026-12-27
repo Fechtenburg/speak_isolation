@@ -13,4 +13,4 @@ if [[ ! -x bin/deep-filter ]]; then
   chmod +x bin/deep-filter.part
   mv bin/deep-filter.part bin/deep-filter
 fi
-exec .venv/bin/python server.py "$@"
+exec .venv/bin/python app/server.py "$@"

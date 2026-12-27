@@ -24,7 +24,7 @@ PASSES_ALONE = 6  # Demucs runs averaged when no Reference helped; sounds better
 LEAK_PERCENTILE = 3  # the quietest moments hold no voice; higher eats the voice when pauses are few
 LEAK_MARGIN = 8  # leftovers vary around the learned level; more margin costs voice
 MUSIC_FLOOR = 10 ** (-25 / 20)  # never mute fully, that sounds like warbling
-DEEP_FILTER = Path(__file__).parent / "bin" / "deep-filter"
+DEEP_FILTER = Path(__file__).parents[1] / "bin" / "deep-filter"
 
 _separator = None
 

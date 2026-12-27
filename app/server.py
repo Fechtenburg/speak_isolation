@@ -18,8 +18,8 @@ from engine import IsolationError
 from job import Job
 from transcript import to_srt, to_txt
 
-ROOT = Path(__file__).parent
-WORK = ROOT / "work"
+APP = Path(__file__).parent
+WORK = APP.parent / "work"
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--port", type=int, default=8765)
 parser.add_argument("--no-browser", action="store_true")
@@ -78,7 +78,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         if self.command == "GET" and url.path == "/":
-            return self.reply((ROOT / "web" / "index.html").read_bytes(), kind="text/html; charset=utf-8")
+            return self.reply((APP / "web" / "index.html").read_bytes(), kind="text/html; charset=utf-8")
         if self.command == "POST" and url.path == "/api/jobs":
             return self.reply({"id": new_job()})
         match = re.fullmatch(r"/api/jobs/(\d+)(?:/(\w+))?", url.path)

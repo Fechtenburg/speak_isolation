@@ -1,6 +1,6 @@
 """Turns isolated speech into timed text with Whisper, running on this Mac.
 
-Run as its own process (python transcript.py sound.wav cues.json) so the model's
+Run as its own process (python app/transcript.py sound.wav cues.json) so the model's
 memory is given back when it is done.
 """
 

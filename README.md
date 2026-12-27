@@ -99,12 +99,12 @@ AI cleanup makes the pauses quieter in every case, but changes the voice slightl
 | File | Job |
 |---|---|
 | `start.command` | Installs what is missing and starts the server |
-| `server.py` | Local web server, reachable from this computer only |
-| `web/index.html` | The whole page: player, slider, waveform, transcript |
-| `job.py` | Runs one recording from files to Export |
-| `engine.py` | Finds, models and subtracts the Reference |
-| `cleanup.py` | AI cleanup |
-| `transcript.py` | Whisper speech to text, SRT and TXT |
+| `app/server.py` | Local web server, reachable from this computer only |
+| `app/web/index.html` | The whole page: player, slider, waveform, transcript |
+| `app/job.py` | Runs one recording from files to Export |
+| `app/engine.py` | Finds, models and subtracts the Reference |
+| `app/cleanup.py` | AI cleanup |
+| `app/transcript.py` | Whisper speech to text, SRT and TXT |
 | `tests/` | Tests and `bench.py`, which produced the numbers above |
 
 `CONTEXT.md` defines the words used in the code, such as Mix, Reference and Residual.
