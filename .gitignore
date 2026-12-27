@@ -4,3 +4,5 @@ __pycache__/
 bin/
 work/
 .DS_Store
+tests/recordings/
+HANDOFF.md

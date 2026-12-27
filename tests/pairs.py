@@ -2,15 +2,17 @@
 
 import os
 import subprocess
+from pathlib import Path
 
 import numpy as np
 from scipy.signal import fftconvolve
 
 SR = 48_000
-D = "recordings/"
-SPEECH = os.environ.get("SPEECH", "recordings/speech.wav")
-MUSIC = os.environ.get("MUSIC", D + "music.mp3")
-OTHER = os.environ.get("OTHER_MUSIC", D + "other.mp3")
+# Not in the repo: clean speech, a full-range song and a bass-heavy song. Bring your own.
+D = Path(__file__).parent / "recordings"
+SPEECH = os.environ.get("SPEECH", str(D / "speech.wav"))
+MUSIC = os.environ.get("MUSIC", str(D / "music.mp3"))
+OTHER = os.environ.get("OTHER_MUSIC", str(D / "other.mp3"))
 
 
 def load(path, start=0, dur=60, ch=2):
