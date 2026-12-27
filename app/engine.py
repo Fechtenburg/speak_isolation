@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 from scipy import fft as sfft
 from scipy.linalg import solveh_banded
-from scipy.ndimage import convolve1d
+from scipy.ndimage import binary_propagation, convolve1d
 from scipy.signal import resample_poly
 
 SR = 48_000
@@ -28,6 +28,8 @@ SHORT_TAPS = 2  # Digital Mix: gain and EQ
 LONG_TAPS = 24  # Acoustic Mix: ~250 ms of room
 CANDIDATES = 5  # places in the Reference to try before giving up
 MIN_REMOVED_DB = 1.5  # below this the Reference is not in the Mix (wrong songs reach 0.4, right ones 2+)
+EDGE = SR // 250  # fade where the sound of the Mix starts and stops
+SILENT = 0.01  # the Mix is this much quieter than the music should be: the music does not play there
 
 NOT_FOUND = "The music was not found in the Mix. Check that the Reference is the same recording."
 
@@ -534,11 +536,49 @@ def _volume_curve(num, den, start):
     return np.clip(gain, 0, 8).astype(np.float32)
 
 
-def _fit(mix_spec, ref_specs, taps, frames=None, rounds=4):
+def _silences(mix, r):
+    """Mark samples where the Mix is silent although the Reference plays on.
+
+    Sound tracks in video often start or end with a moment of silence.
+    """
+    def quiet(size):
+        blocks = np.arange(0, len(mix), size)
+        heard, played = (np.sqrt(np.add.reduceat(np.mean(np.square(x, dtype=np.float64), 1), blocks)) for x in (mix, r))
+        plays = played > 0.01 * played.max()
+        usual = np.median(heard[plays] / played[plays])
+        return np.repeat(plays & (heard < SILENT * usual * played), size)[:len(mix)]
+
+    silent = quiet(SR // 200)
+    # one millisecond alone can be quiet by chance, but next to a silence it shows where that begins
+    return binary_propagation(silent, mask=silent | quiet(SR // 1000)) if silent.any() else silent
+
+
+def _soften_edges(mix, music, silent):
+    """Fade what is left of the Mix where its sound starts and stops, as editors do.
+
+    The Mix often has such a fade of its own, which would leave a tick of music.
+    """
+    ends = np.flatnonzero(np.diff(np.r_[True, silent, True]))
+    for at in ends:
+        a, b = max(0, at - EDGE), min(len(mix), at + EDGE)
+        keep = (np.abs(np.arange(a, b) + 0.5 - at) / EDGE)[:, None].astype(np.float32)
+        music[a:b] += (mix[a:b] - music[a:b]) * (1 - keep)
+
+
+def _whole_frames(silent):
+    """Frames of _stft that hold sound all the way through."""
+    pad = N_FFT - HOP
+    gaps = np.pad(silent, (pad, pad + (-len(silent)) % HOP), constant_values=True)
+    count = np.r_[0, np.cumsum(gaps)]
+    return (count[N_FFT:] == count[:-N_FFT])[::HOP]
+
+
+def _fit(mix_spec, ref_specs, taps, frames=None, rounds=4, whole=None):
     """Estimate the music inside mix_spec.
 
     Weighted least squares: moments where speech is loud count little, so the
-    filter is learned from the pauses and does not eat the voice.
+    filter is learned from the pauses and does not eat the voice. Only `whole`
+    frames set the volume: one cut by silence would bend it for its neighbours.
     """
     bins, count = mix_spec.shape
     energy = np.mean(np.abs(mix_spec) ** 2, 1, keepdims=True) + 1e-12
@@ -562,6 +602,8 @@ def _fit(mix_spec, ref_specs, taps, frames=None, rounds=4):
         trust = 1 / (noise + 0.01 * np.abs(shape) ** 2)
         num = np.sum((np.conj(shape) * mix_spec).real * trust, 0).astype(float)
         den = np.sum(np.abs(shape) ** 2 * trust, 0).astype(float)
+        if whole is not None and whole.any():
+            num, den = num * whole, den * whole
         prior = 1e-3 * den.mean() + 1e-9
         guess = (_smooth(num, GAIN_SMOOTH_FRAMES) + prior * gain) / (_smooth(den, GAIN_SMOOTH_FRAMES) + prior)
         gain = _volume_curve(num, den, np.clip(guess, 0, 8))
@@ -622,6 +664,7 @@ def estimate_music(mix, ref, places, taps, out, progress=lambda f: None):
     hop = size // 2
     ramp = np.sin((np.arange(hop) + 0.5) / hop * np.pi / 2) ** 2
     out[:] = 0
+    gone = np.zeros(total, bool)
     for i, start in enumerate(starts):
         stop = min(total, start + size)
         r = placed_reference(ref, start, stop, places)
@@ -631,8 +674,13 @@ def estimate_music(mix, ref, places, taps, out, progress=lambda f: None):
         if i < len(starts) - 1:
             fade[hop:] = ramp[::-1][:len(fade) - hop]
         if np.abs(r).max() > 1e-5:
+            silent = _silences(np.asarray(mix[start:stop]), r)
+            r[silent] = 0
+            gone[start:stop] |= silent
+            whole = _whole_frames(silent)
             specs = [_stft(r[:, c]) for c in range(r.shape[1])]
             for c in range(mix.shape[1]):
-                music = _fit(_stft(np.asarray(mix[start:stop, c])), specs, taps)
+                music = _fit(_stft(np.asarray(mix[start:stop, c])), specs, taps, whole=whole)
                 out[start:stop, c] += (_istft(music, stop - start) * fade).astype(np.float32)
         progress((i + 1) / len(starts))
+    _soften_edges(mix, out, gone)
