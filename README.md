@@ -6,6 +6,10 @@ If music or room tone covers the voice and you have that same sound as a separat
 
 It is a small local web page with a Python program behind it. Your recordings never leave the computer.
 
+![Speak Isolation after a recording is processed: the voice in orange in front of the original waveform, the Isolation slider at "Music removed", and the transcript below](docs/screenshot.png)
+
+*The original is blue-grey, and what you hear is orange. Made with a computer voice and generated music.*
+
 ## What it does
 
 - **Removes known music** from sound or video, whether it was mixed in digitally or played from speakers in the room.
